@@ -1,0 +1,448 @@
+using System;
+using System.Collections.Generic;
+using System.Drawing;
+using System.Drawing.Drawing2D;
+using System.Windows.Forms;
+
+namespace DesktopPet
+{
+    static class Program
+    {
+        [STAThread]
+        static void Main()
+        {
+            Application.EnableVisualStyles();
+            Application.SetCompatibleTextRenderingDefault(false);
+            Application.Run(new PetForm());
+        }
+    }
+
+    // Состояния питомца
+    public enum PetState
+    {
+        Idle,       // Стоит
+        Running,    // Бегает
+        Sleeping,   // Спит
+        Falling,    // Падает
+        Dragged,    // Его тащат
+        Glitching   // Глючит (трясется)
+    }
+
+    public class PetForm : Form
+    {
+        // Таймеры и физика
+        Timer gameTimer;
+        float posX, posY;
+        float velX, velY;
+        float gravity = 1.5f;
+        int screenW, screenH;
+        
+        // Состояние и таймеры поведения
+        PetState currentState = PetState.Idle;
+        int stateTimer = 0; // Сколько тиков осталось делать текущее действие
+        int animFrame = 0;
+        Random rnd = new Random();
+
+        // Взаимодействие
+        bool isDragging = false;
+        Point lastMousePos;
+
+        // Речь
+        string currentSpeech = "";
+        int speechTimer = 0;
+        Font speechFont = new Font("Segoe UI", 9, FontStyle.Bold);
+
+        // Цвета
+        Color skinColor = Color.FromArgb(255, 220, 180);
+        Color shirtColor = Color.FromArgb(0, 150, 255);
+        Color pantsColor = Color.FromArgb(50, 50, 60);
+        Color hatColor = Color.FromArgb(255, 50, 50);
+
+        // Словари фраз
+        string[] idlePhrases = { "Скучно...", "Что делать?", "Я тут.", "Погладь меня!", "Хочу кушать.", "Где мой хозяин?", "Пиу!" };
+        string[] runPhrases = { "Бегу!", "Ура!", "Я быстрый!", "Догоняй!", "Топ-топ!" };
+        string[] dragPhrases = { "Эй!", "Отпусти!", "Я не игрушка!", "Куда несем?", "Осторожно!" };
+        string[] dropPhrases = { "Ой!", "Ай!", "Мягкая посадка!", "Приземлился." };
+        string[] clickPhrases = { "Хи-хи!", "Привет!", "Чего тебе?", "Я тебя люблю!", "Ой, щекотно!" };
+        string[] sleepPhrases = { "Zzz...", "Сплю...", "Не буди...", "Так тепло..." };
+
+        public PetForm()
+        {
+            // Настройки окна
+            this.FormBorderStyle = FormBorderStyle.None;
+            this.ShowInTaskbar = false;
+            this.TopMost = true;
+            this.BackColor = Color.Magenta; // Цвет, который станет прозрачным
+            this.TransparencyKey = Color.Magenta;
+            this.Size = new Size(160, 160);
+            this.DoubleBuffered = true;
+            this.StartPosition = FormStartPosition.Manual;
+
+            // Границы экрана
+            screenW = Screen.PrimaryScreen.WorkingArea.Width;
+            screenH = Screen.PrimaryScreen.WorkingArea.Height;
+
+            // Начальная позиция
+            posX = screenW / 2;
+            posY = screenH - this.Height;
+            this.Location = new Point((int)posX, (int)posY);
+
+            // Контекстное меню
+            ContextMenu cm = new ContextMenu();
+            cm.MenuItems.Add("Покормить (не работает)", delegate { Say("Ням-ням!"); });
+            cm.MenuItems.Add("-");
+            cm.MenuItems.Add("Закрыть питомца", delegate { Application.Exit(); });
+            this.ContextMenu = cm;
+
+            // Игровой цикл (60 FPS)
+            gameTimer = new Timer();
+            gameTimer.Interval = 16;
+            gameTimer.Tick += GameLoop;
+            gameTimer.Start();
+
+            // События мыши
+            this.MouseDown += PetForm_MouseDown;
+            this.MouseMove += PetForm_MouseMove;
+            this.MouseUp += PetForm_MouseUp;
+            this.Click += PetForm_Click;
+
+            // Начальное состояние
+            ChangeState(PetState.Idle, 60);
+        }
+
+        // === ГЛАВНЫЙ ИГРОВОЙ ЦИКЛ ===
+        void GameLoop(object sender, EventArgs e)
+        {
+            // Обновляем анимацию
+            animFrame++;
+
+            // Обработка таймера речи
+            if (speechTimer > 0)
+            {
+                speechTimer--;
+                if (speechTimer == 0) currentSpeech = "";
+            }
+
+            // Обработка ИИ, если его не таскают
+            if (!isDragging)
+            {
+                UpdateAI();
+                UpdatePhysics();
+            }
+
+            // Применяем позицию к окну
+            this.Location = new Point((int)posX, (int)posY);
+
+            // Перерисовываем
+            this.Invalidate();
+        }
+
+        // === ЛОГИКА ПОВЕДЕНИЯ (ИИ) ===
+        void UpdateAI()
+        {
+            // Если пришло время сменить состояние
+            if (stateTimer > 0)
+            {
+                stateTimer--;
+            }
+            else
+            {
+                DecideNextAction();
+            }
+
+            // Движение в зависимости от состояния
+            if (currentState == PetState.Running)
+            {
+                posX += velX;
+                posY += velY;
+
+                // Отскок от краев экрана
+                if (posX < 0) { posX = 0; velX = Math.Abs(velX); }
+                if (posX > screenW - this.Width) { posX = screenW - this.Width; velX = -Math.Abs(velX); }
+                if (posY < 0) { posY = 0; velY = Math.Abs(velY); }
+                if (posY > screenH - this.Height) { posY = screenH - this.Height; velY = -Math.Abs(velY); }
+            }
+            else if (currentState == PetState.Glitching)
+            {
+                // Тряска
+                posX += (float)(rnd.NextDouble() * 10 - 5);
+                posY += (float)(rnd.NextDouble() * 10 - 5);
+            }
+        }
+
+        // === ФИЗИКА (ПАДЕНИЕ) ===
+        void UpdatePhysics()
+        {
+            // Если он не на земле и не бегает специально вниз - применяем гравитацию
+            if (currentState != PetState.Dragged && posY < screenH - this.Height)
+            {
+                velY += gravity;
+                posY += velY;
+                currentState = PetState.Falling;
+
+                if (posY >= screenH - this.Height)
+                {
+                    posY = screenH - this.Height;
+                    velY = 0;
+                    if (currentState == PetState.Falling) 
+                    {
+                        ChangeState(PetState.Idle, 60);
+                        Say(GetRandomPhrase(dropPhrases));
+                    }
+                }
+            }
+        }
+
+        // === ПРИНЯТИЕ РЕШЕНИЙ ===
+        void DecideNextAction()
+        {
+            int action = rnd.Next(100); // 0-99
+
+            if (action < 40) // 40% - Бегать
+            {
+                float speed = (float)(rnd.NextDouble() * 4 + 2); // Скорость от 2 до 6
+                float angle = (float)(rnd.NextDouble() * Math.PI * 2); // Случайный угол
+                velX = (float)Math.Cos(angle) * speed;
+                velY = (float)Math.Sin(angle) * speed;
+                
+                ChangeState(PetState.Running, rnd.Next(60, 200));
+                
+                if (rnd.Next(3) == 0) Say(GetRandomPhrase(runPhrases));
+            }
+            else if (action < 70) // 30% - Спать/Стоять
+            {
+                velX = 0; velY = 0;
+                ChangeState(PetState.Sleeping, rnd.Next(150, 400));
+                if (rnd.Next(2) == 0) Say(GetRandomPhrase(sleepPhrases));
+            }
+            else if (action < 85) // 15% - Глючить
+            {
+                velX = 0; velY = 0;
+                ChangeState(PetState.Glitching, rnd.Next(30, 60));
+                Say("ERROR 404");
+            }
+            else // 15% - Прыгать
+            {
+                velY = -12; // Прыжок вверх
+                ChangeState(PetState.Falling, 0);
+                Say("Прыг!");
+            }
+        }
+
+        void ChangeState(PetState newState, int timer)
+        {
+            currentState = newState;
+            stateTimer = timer;
+        }
+
+        void Say(string text)
+        {
+            currentSpeech = text;
+            speechTimer = 120; // 2 секунды
+        }
+
+        string GetRandomPhrase(string[] phrases)
+        {
+            return phrases[rnd.Next(phrases.Length)];
+        }
+
+        // === ОТРИСОВКА ПИТОМЦА ===
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            base.OnPaint(e);
+            Graphics g = e.Graphics;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+
+            int cx = this.Width / 2;
+            int cy = this.Height / 2;
+
+            // Анимация покачивания при ходьбе
+            int bob = 0;
+            if (currentState == PetState.Running) bob = (int)(Math.Sin(animFrame * 0.3) * 5);
+            if (currentState == PetState.Falling) bob = -5; // Вытягивается при падении
+
+            // Смещение для эффекта "Сжатия и растяжения" (Squash and Stretch)
+            int scaleX = 0;
+            int scaleY = 0;
+            if (currentState == PetState.Falling) { scaleX = -5; scaleY = 5; }
+            if (currentState == PetState.Sleeping) { scaleX = 10; scaleY = -10; }
+
+            // Кисти
+            Pen p = new Pen(Color.Black, 2);
+            Brush bSkin = new SolidBrush(skinColor);
+            Brush bShirt = new SolidBrush(shirtColor);
+            Brush bPants = new SolidBrush(pantsColor);
+            Brush bHat = new SolidBrush(hatColor);
+
+            // 1. Ноги
+            int legSwing = (currentState == PetState.Running) ? (int)(Math.Sin(animFrame * 0.4) * 15) : 0;
+            g.FillRectangle(bPants, cx - 12 + scaleX, cy + 20, 10 - scaleX, 25 + legSwing);
+            g.FillRectangle(bPants, cx + 2 - scaleX, cy + 20, 10 + scaleX, 25 - legSwing);
+
+            // 2. Тело
+            g.FillRectangle(bShirt, cx - 15 + scaleX, cy - 10 + bob, 30 - scaleX*2, 35 + scaleY);
+            g.DrawRectangle(p, cx - 15 + scaleX, cy - 10 + bob, 30 - scaleX*2, 35 + scaleY);
+
+            // 3. Руки
+            int armSwing = (currentState == PetState.Running) ? (int)(Math.Cos(animFrame * 0.4) * 20) : 0;
+            if (currentState == PetState.Sleeping) armSwing = 30; // Руки вниз, когда спит
+            
+            g.DrawLine(p, cx - 15, cy, cx - 30, cy + 15 + armSwing);
+            g.DrawLine(p, cx + 15, cy, cx + 30, cy + 15 - armSwing);
+
+            // 4. Голова
+            int headY = cy - 45 + bob;
+            g.FillEllipse(bSkin, cx - 18, headY, 36, 36);
+            g.DrawEllipse(p, cx - 18, headY, 36, 36);
+
+            // 5. Шапка (Красная кепка)
+            g.FillPie(bHat, cx - 20, headY - 5, 40, 30, 180, 180);
+            g.FillRectangle(bHat, cx - 5, headY - 5, 25, 5); // Козырек
+
+            // 6. Лицо (Глаза и Рот)
+            DrawFace(g, cx, headY);
+
+            // 7. Спецэффекты
+            if (currentState == PetState.Sleeping)
+            {
+                DrawSleepingZ(g, cx, headY);
+            }
+
+            // 8. Облако с текстом
+            if (!string.IsNullOrEmpty(currentSpeech))
+            {
+                DrawSpeechBubble(g, cx, headY);
+            }
+        }
+
+        void DrawFace(Graphics g, int cx, int headY)
+        {
+            // Глаза
+            Brush eyeBrush = Brushes.Black;
+            
+            if (currentState == PetState.Sleeping)
+            {
+                // Закрытые глаза
+                g.DrawLine(new Pen(Color.Black, 2), cx - 10, headY + 15, cx - 4, headY + 15);
+                g.DrawLine(new Pen(Color.Black, 2), cx + 4, headY + 15, cx + 10, headY + 15);
+            }
+            else if (currentState == PetState.Glitching)
+            {
+                // Крестики вместо глаз
+                g.DrawLine(new Pen(Color.Red, 2), cx - 12, headY + 12, cx - 4, headY + 20);
+                g.DrawLine(new Pen(Color.Red, 2), cx - 4, headY + 12, cx - 12, headY + 20);
+                g.DrawLine(new Pen(Color.Red, 2), cx + 4, headY + 12, cx + 12, headY + 20);
+                g.DrawLine(new Pen(Color.Red, 2), cx + 12, headY + 12, cx + 4, headY + 20);
+            }
+            else if (currentState == PetState.Falling)
+            {
+                // Круглые от страха глаза
+                g.FillEllipse(Brushes.White, cx - 12, headY + 12, 10, 10);
+                g.FillEllipse(eyeBrush, cx - 10, headY + 14, 4, 4);
+                g.FillEllipse(Brushes.White, cx + 2, headY + 12, 10, 10);
+                g.FillEllipse(eyeBrush, cx + 4, headY + 14, 4, 4);
+            }
+            else
+            {
+                // Обычные глаза, следящие за курсором
+                Point mouse = PointToClient(Cursor.Position);
+                int lookX = (mouse.X > cx) ? 2 : -2;
+                int lookY = (mouse.Y > headY) ? 2 : -2;
+
+                g.FillEllipse(eyeBrush, cx - 10 + lookX, headY + 12 + lookY, 5, 8);
+                g.FillEllipse(eyeBrush, cx + 5 + lookX, headY + 12 + lookY, 5, 8);
+            }
+
+            // Рот
+            if (currentState == PetState.Running || currentState == PetState.Falling)
+            {
+                // Открытый рот (радость/страх)
+                g.FillEllipse(Brushes.Black, cx - 3, headY + 24, 6, 6);
+            }
+            else
+            {
+                // Улыбка
+                g.DrawArc(new Pen(Color.Black, 2), cx - 8, headY + 22, 16, 10, 0, 180);
+            }
+        }
+
+        void DrawSleepingZ(Graphics g, int cx, int headY)
+        {
+            Font zFont = new Font("Segoe UI", 12, FontStyle.Bold);
+            int offset = (animFrame / 10) % 20; // Анимация всплытия Z
+            
+            g.DrawString("Z", zFont, Brushes.Gray, cx + 15, headY - offset);
+            g.DrawString("z", new Font("Segoe UI", 9, FontStyle.Bold), Brushes.Gray, cx + 25, headY - 15 - offset);
+            g.DrawString("z", new Font("Segoe UI", 7, FontStyle.Bold), Brushes.Gray, cx + 33, headY - 25 - offset);
+        }
+
+        void DrawSpeechBubble(Graphics g, int cx, int headY)
+        {
+            SizeF textSize = g.MeasureString(currentSpeech, speechFont);
+            float bX = cx - textSize.Width / 2 - 8;
+            float bY = headY - 45;
+            float bW = textSize.Width + 16;
+            float bH = textSize.Height + 8;
+
+            // Рисуем облачко
+            g.FillRectangle(Brushes.White, bX, bY, bW, bH);
+            g.DrawRectangle(Pens.Black, bX, bY, bW, bH);
+            
+            // Хвостик
+            PointF[] tail = {
+                new PointF(cx - 5, bY + bH),
+                new PointF(cx + 5, bY + bH),
+                new PointF(cx, bY + bH + 10)
+            };
+            g.FillPolygon(Brushes.White, tail);
+            g.DrawLine(Pens.Black, cx - 5, bY + bH, cx, bY + bH + 10);
+            g.DrawLine(Pens.Black, cx + 5, bY + bH, cx, bY + bH + 10);
+
+            // Текст
+            g.DrawString(currentSpeech, speechFont, Brushes.Black, bX + 8, bY + 4);
+        }
+
+        // === ВЗАИМОДЕЙСТВИЕ ===
+        void PetForm_MouseDown(object sender, MouseEventArgs e)
+        {
+            if (e.Button == MouseButtons.Left)
+            {
+                isDragging = true;
+                lastMousePos = e.Location;
+                ChangeState(PetState.Dragged, 0);
+                Say(GetRandomPhrase(dragPhrases));
+            }
+        }
+
+        void PetForm_MouseMove(object sender, MouseEventArgs e)
+        {
+            if (isDragging)
+            {
+                posX = this.Location.X + e.X - lastMousePos.X;
+                posY = this.Location.Y + e.Y - lastMousePos.Y;
+                this.Location = new Point((int)posX, (int)posY);
+            }
+        }
+
+        void PetForm_MouseUp(object sender, MouseEventArgs e)
+        {
+            if (e.Button == MouseButtons.Left)
+            {
+                isDragging = false;
+                velY = 0; // Сбрасываем скорость падения
+                ChangeState(PetState.Falling, 0); // Он начнет падать вниз
+            }
+        }
+
+        void PetForm_Click(object sender, EventArgs e)
+        {
+            if (!isDragging)
+            {
+                Say(GetRandomPhrase(clickPhrases));
+                // Подпрыгивает от клика
+                velY = -10;
+                ChangeState(PetState.Falling, 0);
+            }
+        }
+    }
+}
